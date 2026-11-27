@@ -1,0 +1,60 @@
+name: Aggiorna estrazioni
+
+on:
+  schedule:
+    - cron: "30 20 * * *"
+    - cron: "30 6 * * *"
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Quanti giorni indietro cercare"
+        default: "45"
+      add_date:
+        description: "Facoltativo, aggiunta a mano: data AAAA-MM-GG"
+        required: false
+      add_numbers:
+        description: "Facoltativo, aggiunta a mano: sei numeri separati da spazio"
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-draws
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Aggiungi estrazione a mano
+        if: ${{ github.event.inputs.add_date != '' && github.event.inputs.add_numbers != '' }}
+        env:
+          ADD_DATE: ${{ github.event.inputs.add_date }}
+          ADD_NUMBERS: ${{ github.event.inputs.add_numbers }}
+        run: python scripts/update_draws.py --add "$ADD_DATE" "$ADD_NUMBERS"
+
+      - name: Scarica le estrazioni
+        id: scrape
+        continue-on-error: true
+        env:
+          DAYS: ${{ github.event.inputs.days || '10' }}
+        run: python scripts/update_draws.py --days "$DAYS" --strict
+
+      - name: Salva le modifiche
+        run: |
+          git config user.name "estrazioni-bot"
+          git config user.email "estrazioni-bot@users.noreply.github.com"
+          git add data/draws.json
+          git diff --cached --quiet || (git commit -m "Aggiorna estrazioni" && git push)
+
+      - name: Segnala se la lettura e' fallita
+        if: ${{ steps.scrape.outcome == 'failure' }}
+        run: |
+          echo "Lo script non e' riuscito a leggere una pagina. Aggiungi l'estrazione a mano."
+          exit 1

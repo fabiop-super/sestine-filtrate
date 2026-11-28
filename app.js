@@ -3,7 +3,7 @@
   var KEY = "sestine-filtrate-v1";
   var TOTAL = 622614630, NS = 30000;
   var FILTERS = SF.FILTERS, metrics = SF.metrics, okOne = SF.okOne;
-  var state = { draws: [], remote: [], remoteInfo: null, optLast: true, optAll: true, current: null, tried: false, f: {} };
+  var state = { draws: [], remote: [], remoteInfo: null, optLast: true, optAll: true, current: null, tried: false, f: {}, custom: { avoid: [], incl: [], inclMin: 1 } };
   var $ = function (id) { return document.getElementById(id); };
 
   function clamp(x, f) { return Math.max(f.min, Math.min(f.max, x)); }
@@ -15,6 +15,11 @@
         if (Array.isArray(s.draws)) state.draws = s.draws.filter(validDraw);
         if (typeof s.optLast === "boolean") state.optLast = s.optLast;
         if (typeof s.optAll === "boolean") state.optAll = s.optAll;
+        if (s.custom && typeof s.custom === "object") {
+          state.custom.avoid = numList(s.custom.avoid);
+          state.custom.incl = numList(s.custom.incl);
+          if (isFinite(s.custom.inclMin)) state.custom.inclMin = Math.max(0, Math.min(6, s.custom.inclMin | 0));
+        }
         if (s.f && typeof s.f === "object") FILTERS.forEach(function (f) {
           var c = s.f[f.id]; if (!c) return; var d = state.f[f.id];
           if (typeof c.on === "boolean") d.on = c.on;
@@ -25,9 +30,17 @@
     } catch (e) {}
   }
   function save() {
-    try { localStorage.setItem(KEY, JSON.stringify({ draws: state.draws, optLast: state.optLast, optAll: state.optAll, f: state.f })); } catch (e) {}
+    try { localStorage.setItem(KEY, JSON.stringify({ draws: state.draws, optLast: state.optLast, optAll: state.optAll, f: state.f, custom: state.custom })); } catch (e) {}
   }
 
+  function numList(arr) {
+    var out = [], seen = {};
+    (Array.isArray(arr) ? arr : []).forEach(function (x) {
+      x = parseInt(x, 10);
+      if (x >= 1 && x <= 90 && !seen[x]) { seen[x] = 1; out.push(x); }
+    });
+    return out;
+  }
   function validDraw(d) {
     if (!d || typeof d.d !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(d.d) || !Array.isArray(d.n) || d.n.length !== 6) return false;
     var seen = {};
@@ -62,43 +75,82 @@
     do { crypto.getRandomValues(b); } while (b[0] >= lim);
     return b[0] % n;
   }
+  function pickFrom(pool, n) {
+    pool = pool.slice();
+    for (var k = 0; k < n; k++) { var j = k + rnd(pool.length - k), t = pool[k]; pool[k] = pool[j]; pool[j] = t; }
+    return pool.slice(0, n);
+  }
   function pick(excluded) {
     var pool = []; for (var i = 1; i <= 90; i++) if (!excluded[i]) pool.push(i);
-    for (var k = 0; k < 6; k++) { var j = k + rnd(pool.length - k), t = pool[k]; pool[k] = pool[j]; pool[j] = t; }
-    return pool.slice(0, 6).sort(function (a, b) { return a - b; });
+    return pickFrom(pool, 6).sort(function (a, b) { return a - b; });
   }
   function generate() {
     var all = allDraws(), excl = {}, seen = {};
     if (state.optLast && all.length) all[0].n.forEach(function (x) { excl[x] = true; });
     if (state.optAll) all.forEach(function (d) { seen[d.n.join("-")] = true; });
+    var avoid = {};
+    state.custom.avoid.forEach(function (x) { avoid[x] = true; });
+    var incl = state.custom.incl.filter(function (x) { return !avoid[x]; });
+    incl.forEach(function (x) { delete excl[x]; });
+    Object.keys(avoid).forEach(function (x) { excl[x] = true; });
+    var need = Math.min(state.custom.inclMin, incl.length, 6);
     for (var tries = 0; tries < 200000; tries++) {
-      var a = pick(excl);
+      var forced = pickFrom(incl, need), ex = {}, k;
+      for (k in excl) ex[k] = true;
+      forced.forEach(function (x) { ex[x] = true; });
+      var pool = []; for (var i = 1; i <= 90; i++) if (!ex[i]) pool.push(i);
+      if (pool.length < 6 - need) return null;
+      var a = forced.concat(pickFrom(pool, 6 - need)).sort(function (x, y) { return x - y; });
       if (passes(a) && !seen[a.join("-")]) return a;
     }
     return null;
   }
 
-  function ball(n) { var s = document.createElement("span"); s.className = "ball b" + (Math.floor((n - 1) / 30) + 1); s.textContent = n; return s; }
+  function ball(n) { var s = document.createElement("span"), i = document.createElement("i"); i.textContent = n; s.appendChild(i); s.className = "ball b" + (Math.floor((n - 1) / 30) + 1); return s; }
+  function setBall(b, n, extra) { b.firstChild.textContent = n; b.className = "ball b" + (Math.floor((n - 1) / 30) + 1) + (extra ? " " + extra : ""); }
   function fillBalls(el, arr) { el.textContent = ""; arr.forEach(function (n) { el.appendChild(ball(n)); }); }
 
-  function showCurrent() {
+  var anim = null;
+  // Estrazione "a macchinetta": le palline girano e si fermano una alla volta.
+  function reveal(el, arr, done) {
+    if (anim) { clearInterval(anim); anim = null; }
+    var reduce = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduce) { fillBalls(el, arr); done(); return; }
+    el.textContent = "";
+    var balls = [], i, start = Date.now();
+    for (i = 0; i < 6; i++) { var b = ball(1 + rnd(90)); b.className += " spin"; el.appendChild(b); balls.push(b); }
+    anim = setInterval(function () {
+      var now = Date.now() - start, finished = true;
+      balls.forEach(function (b, k) {
+        if (now >= 500 + k * 220) { if (!b._set) { b._set = true; setBall(b, arr[k], "land"); } }
+        else { finished = false; setBall(b, 1 + rnd(90), "spin"); }
+      });
+      if (finished) { clearInterval(anim); anim = null; done(); }
+    }, 70);
+  }
+  function showCurrent(animate) {
     var el = $("current"), st = $("stats");
-    el.classList.remove("pop"); void el.offsetWidth;
+    if (anim) { clearInterval(anim); anim = null; }
     if (!state.current) {
       el.className = "sub";
       el.textContent = state.tried ? "Nessuna sestina trovata con queste opzioni. Prova a disattivare un filtro o un'opzione." : "Premi “Genera sestina” per ottenerne una.";
       st.textContent = ""; return;
     }
     el.className = "balls";
-    fillBalls(el, state.current); el.classList.add("pop");
-    var m = metrics(state.current);
     st.textContent = "";
-    [["Somma", m.sum], ["Ampiezza", m.span], ["Pari", m.ev + " / " + (6 - m.ev)], ["Primi", m.pr]].forEach(function (p) {
-      var d = document.createElement("div"); d.className = "stat";
-      var b = document.createElement("b"); b.textContent = p[1];
-      var s = document.createElement("span"); s.textContent = p[0] + (p[0] === "Pari" ? " / dispari" : "");
-      d.appendChild(b); d.appendChild(s); st.appendChild(d);
-    });
+    var cur = state.current;
+    function stats() {
+      if (state.current !== cur) return;
+      var m = metrics(cur);
+      st.textContent = "";
+      [["Somma", m.sum], ["Ampiezza", m.span], ["Pari", m.ev + " / " + (6 - m.ev)], ["Primi", m.pr]].forEach(function (p) {
+        var d = document.createElement("div"); d.className = "stat";
+        var b = document.createElement("b"); b.textContent = p[1];
+        var s = document.createElement("span"); s.textContent = p[0] + (p[0] === "Pari" ? " / dispari" : "");
+        d.appendChild(b); d.appendChild(s); st.appendChild(d);
+      });
+    }
+    if (animate) reveal(el, cur, stats); else { fillBalls(el, cur); stats(); }
   }
 
   function fmtDate(s) { var p = s.split("-"); return p.length === 3 ? p[2] + "/" + p[1] + "/" + p[0] : s; }
@@ -251,8 +303,27 @@
     $("date").value = new Date().toISOString().slice(0, 10);
     buildInputs(); showSync(); showHist(); showCurrent();
     buildFilters(); buildSample(); updateImpact();
+    $("avoid").value = state.custom.avoid.join(" ");
+    $("incl").value = state.custom.incl.join(" ");
+    $("inclMin").value = state.custom.inclMin;
+    function readCustom() {
+      var msg = $("custmsg"); msg.className = "msg";
+      var av = numList($("avoid").value.split(/\D+/));
+      var inc = numList($("incl").value.split(/\D+/));
+      var both = inc.filter(function (x) { return av.indexOf(x) >= 0; });
+      var note = "";
+      if (both.length) { inc = inc.filter(function (x) { return both.indexOf(x) < 0; }); note = "Il " + both.join(", ") + (both.length > 1 ? " sono in entrambi gli elenchi: li ho tolti da quelli da includere. " : " è in entrambi gli elenchi: l'ho tolto da quelli da includere. "); }
+      var mn = parseInt($("inclMin").value, 10); if (isNaN(mn)) mn = 0;
+      mn = Math.max(0, Math.min(6, mn));
+      if (mn > inc.length) { note += "Hai chiesto almeno " + mn + " numeri da includere ma ne hai indicati " + inc.length + ": ne userò " + inc.length + ". "; mn = inc.length; }
+      if (av.length > 80) { msg.className = "msg err"; msg.textContent = "Troppi numeri da evitare."; return; }
+      state.custom = { avoid: av, incl: inc, inclMin: mn }; save();
+      msg.className = note ? "msg err" : "msg ok";
+      msg.textContent = note || (av.length || inc.length ? "Salvato." : "");
+    }
+    ["avoid", "incl", "inclMin"].forEach(function (id) { $(id).addEventListener("change", readCustom); });
     $("resetf").addEventListener("click", function () { state.f = SF.defaults(); save(); buildFilters(); updateImpact(); });
-    $("gen").addEventListener("click", function () { state.current = generate(); state.tried = true; showCurrent(); $("copymsg").textContent = ""; });
+    $("gen").addEventListener("click", function () { state.current = generate(); state.tried = true; showCurrent(true); $("copymsg").textContent = ""; });
     $("copy").addEventListener("click", function () {
       var m = $("copymsg");
       if (!state.current) { m.textContent = "Genera prima una sestina."; return; }

@@ -1,5 +1,5 @@
 // Service worker: l'app funziona anche senza rete. Prima si prova la rete, poi la copia salvata.
-const CACHE = "sestine-v1";
+const CACHE = "sestine-v2";
 const ASSETS = ["./", "./index.html", "./filters.js", "./app.js", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png", "./data/draws.json"];
 
 self.addEventListener("install", (e) => {

@@ -1,4 +1,4 @@
-name: Aggiorna estrazioni
+name: Aggiorna estrazioni SuperEnalotto
 
 on:
   schedule:

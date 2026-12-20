@@ -5,7 +5,7 @@ Uso:
   python scripts/update_draws.py --days 45          cerca le estrazioni mancanti degli ultimi 45 giorni
   python scripts/update_draws.py --add 2026-11-26 "3 12 32 63 79 82"   aggiunge una estrazione a mano
 
-Fonte: le pagine "SuperEnalotto, Lotto e 10eLotto di oggi ..." di sisal.it, che riportano la sestina
+Fonte: le pagine di notizie sulle estrazioni di sisal.it (si provano piu' indirizzi), che riportano la sestina
 come testo ("combinazione vincente del concorso numero N del SuperEnalotto di <giorno> <data>: a, b, c, d, e, f").
 Usa solo la libreria standard di Python. Fa poche richieste, distanziate di un secondo.
 Controlla i termini d'uso del sito prima di usare lo script in modo continuativo.
@@ -23,7 +23,12 @@ import urllib.request
 from pathlib import Path
 
 DATA = Path(__file__).resolve().parent.parent / "data" / "draws.json"
-URL = "https://www.sisal.it/news/superenalotto-lotto-e-10elotto-di-oggi-{giorno}-{d}-{mese}-{y}"
+# Sisal ha usato indirizzi diversi nel tempo: si provano in ordine fino a trovare la pagina.
+URLS = [
+    "https://www.sisal.it/news/superenalotto-lotto-e-10elotto-di-oggi-{giorno}-{d}-{mese}-{y}",
+    "https://www.sisal.it/news/numeri-vincenti-del-superenalotto-del-{d}-{mese}-{y}",
+    "https://www.sisal.it/news/estrazioni-superenalotto-lotto-e-10elotto-di-oggi-{giorno}-{d}-{mese}-{y}",
+]
 GIORNI = ["lunedi", "martedi", "mercoledi", "giovedi", "venerdi", "sabato", "domenica"]
 MESI = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto",
         "settembre", "ottobre", "novembre", "dicembre"]
@@ -125,16 +130,23 @@ def main():
         day = today - dt.timedelta(days=back)
         if day.weekday() not in DRAW_WEEKDAYS or day.isoformat() in have:
             continue
-        url = URL.format(giorno=GIORNI[day.weekday()], d=day.day, mese=MESI[day.month - 1], y=day.year)
-        try:
-            page = fetch(url)
-        except Exception as e:  # rete, timeout, ecc.
-            print("ERRORE di rete per %s: %s" % (day, e))
-            problems += 1
-            continue
-        time.sleep(1)
+        page = None
+        net_error = None
+        for pattern in URLS:
+            url = pattern.format(giorno=GIORNI[day.weekday()], d=day.day, mese=MESI[day.month - 1], y=day.year)
+            try:
+                page = fetch(url)
+            except Exception as e:  # rete, blocco del sito, timeout
+                net_error = "%s (%s)" % (e, url)
+                page = None
+            time.sleep(1)
+            if page is not None:
+                break
         if page is None:
-            print("%s: pagina non trovata (estrazione non ancora pubblicata o giorno senza estrazione)" % day)
+            if net_error:
+                print("%s: pagina non raggiungibile: %s" % (day, net_error))
+            else:
+                print("%s: pagina non trovata (estrazione non ancora pubblicata o giorno senza estrazione)" % day)
             continue
         draw = parse_page(page, day)
         if not draw:
@@ -146,6 +158,13 @@ def main():
         print("%s: concorso %d -> %s" % (day, draw["c"], draw["n"]))
     save(db)
     print("Aggiunte %d estrazioni." % added)
+    # Errore vero solo se manca ogni estrazione degli ultimi 6 giorni, che dovrebbero esserci.
+    have = {d["d"] for d in db["draws"]}
+    recent = [today - dt.timedelta(days=k) for k in range(1, 7)]
+    expected = [d for d in recent if d.weekday() in DRAW_WEEKDAYS]
+    if expected and not any(d.isoformat() in have for d in expected):
+        print("MANCANO tutte le estrazioni degli ultimi 6 giorni: aggiungile a mano o controlla lo script.")
+        problems += 1
     return 1 if (problems and args.strict) else 0
 
 
